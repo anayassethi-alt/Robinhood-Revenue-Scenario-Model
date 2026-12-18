@@ -1,0 +1,281 @@
+"""
+Builds Robinhood_Valuation.xlsx: an Excel valuation model with live formulas.
+
+Sheets: Inputs (yellow cells to fill in), DCF (free cash flow to equity, with a
+cost-of-equity x terminal-growth sensitivity grid), Comps (P/S and P/E trading
+comparables), Summary (football-field ranges).
+
+Run:  python build_workbook.py
+      python build_workbook.py --forecast ../robinhood-revenue-model/output/scenario_summary.csv
+"""
+import argparse
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+from openpyxl import Workbook
+from openpyxl.comments import Comment
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+OUT = Path(__file__).parent / "Robinhood_Valuation.xlsx"
+FONT = "Arial"
+BLUE, GREEN, BLACK = "0000FF", "008000", "000000"
+YELLOW = PatternFill("solid", start_color="FFFF00")
+HEADER_FILL = PatternFill("solid", start_color="D9E1F2")
+THIN = Border(bottom=Side(style="thin"))
+
+USD = '$#,##0;($#,##0);-'
+USD2 = '$#,##0.00;($#,##0.00);-'
+PCT = '0.0%;(0.0%);-'
+MULT = '0.0"x";(0.0"x");-'
+
+
+def f(color=BLACK, bold=False, size=10, italic=False):
+    return Font(name=FONT, color=color, bold=bold, size=size, italic=italic)
+
+
+def put(ws, ref, value, color=BLACK, fmt=None, bold=False, fill=None, italic=False):
+    c = ws[ref]
+    c.value = value
+    c.font = f(color, bold, italic=italic)
+    if fmt:
+        c.number_format = fmt
+    if fill:
+        c.fill = fill
+    return c
+
+
+def section(ws, row, text, width=3):
+    for col in range(1, width + 1):
+        ws.cell(row=row, column=col).fill = HEADER_FILL
+    put(ws, f"A{row}", text, bold=True)
+
+
+def build_inputs(wb, year1_revenue, source_note):
+    ws = wb.active
+    ws.title = "Inputs"
+    ws.column_dimensions["A"].width = 42
+    ws.column_dimensions["B"].width = 16
+    ws.column_dimensions["C"].width = 70
+    put(ws, "A1", "Robinhood Markets (HOOD): Valuation Inputs", bold=True).font = f(bold=True, size=13)
+    put(ws, "A2", "Legend: yellow = fill in · blue = hardcoded input · black = formula · green = link to another sheet. "
+                   "Enter percentages as decimals (0.045 = 4.5%).", italic=True)
+
+    rows = [
+        ("Market data", None, None, None),
+        ("Share price ($)", 5, USD2, "Closing price on your valuation date"),
+        ("Diluted shares outstanding (mm)", 6, '#,##0.0', "Latest 10-Q, diluted weighted-average shares"),
+        ("Excess corporate cash ($mm)", 7, USD, "Corporate cash above regulatory capital needs; use 0 if unsure"),
+        ("52-week low ($)", 8, USD2, "From any market data site"),
+        ("52-week high ($)", 9, USD2, "From any market data site"),
+        ("Forecast", None, None, None),
+        ("Year 1 revenue ($mm)", 12, USD, source_note),
+        ("Revenue growth, Year 2", 13, PCT, "Your assumption; justify it in the README"),
+        ("Revenue growth, Year 3", 14, PCT, ""),
+        ("Revenue growth, Year 4", 15, PCT, ""),
+        ("Revenue growth, Year 5", 16, PCT, ""),
+        ("Net margin, Year 1", 17, PCT, "Net income / revenue; start from the latest reported year"),
+        ("Net margin, Year 2", 18, PCT, ""),
+        ("Net margin, Year 3", 19, PCT, ""),
+        ("Net margin, Year 4", 20, PCT, ""),
+        ("Net margin, Year 5", 21, PCT, ""),
+        ("Reinvestment rate (% of net income retained)", 22, PCT, "Earnings kept for regulatory capital and growth"),
+        ("Discount rate", None, None, None),
+        ("Risk-free rate", 25, PCT, "10-year U.S. Treasury yield on your valuation date"),
+        ("Equity beta", 26, '0.00', "Any market data site (5-year monthly beta)"),
+        ("Equity risk premium", 27, PCT, "State your source (e.g., Damodaran's current implied ERP)"),
+        ("Cost of equity (CAPM)", 28, PCT, "Formula: risk-free rate + beta × equity risk premium"),
+        ("Terminal growth rate", 29, PCT, "Long-run growth; should stay below the risk-free rate"),
+        ("Sensitivity steps", None, None, None),
+        ("Cost of equity step", 32, PCT, "Spacing of rows in the DCF sensitivity grid"),
+        ("Terminal growth step", 33, PCT, "Spacing of columns in the DCF sensitivity grid"),
+    ]
+    section_rows = {"Market data": 4, "Forecast": 11, "Discount rate": 24, "Sensitivity steps": 31}
+    for label, r, fmt, note in rows:
+        if r is None:
+            section(ws, section_rows[label], label)
+            continue
+        put(ws, f"A{r}", label)
+        put(ws, f"C{r}", note, italic=True)
+        cell = ws[f"B{r}"]
+        cell.number_format = fmt
+        if r == 28:
+            put(ws, "B28", "=B25+B26*B27", fmt=PCT)
+        elif r == 32:
+            put(ws, "B32", 0.01, BLUE, PCT)
+        elif r == 33:
+            put(ws, "B33", 0.005, BLUE, PCT)
+        elif r == 12 and year1_revenue is not None:
+            put(ws, "B12", round(year1_revenue, 1), BLUE, USD)
+        else:
+            cell.font = f(BLUE)
+            cell.fill = YELLOW
+    ws.freeze_panes = "A4"
+
+
+def build_dcf(wb):
+    ws = wb.create_sheet("DCF")
+    ws.column_dimensions["A"].width = 38
+    ws.column_dimensions["B"].width = 14
+    for col in "CDEFG":
+        ws.column_dimensions[col].width = 13
+    put(ws, "A1", "Discounted Cash Flow: Free Cash Flow to Equity", bold=True).font = f(bold=True, size=13)
+    put(ws, "A2", "Brokers are valued on equity cash flows because interest income is part of operations.", italic=True)
+    put(ws, "A3", "($mm unless noted)", italic=True)
+    cols = "CDEFG"
+    for i, col in enumerate(cols, start=1):
+        put(ws, f"{col}3", i, fmt='"Year "0', bold=True).border = THIN
+
+    growth_links = {"D": "Inputs!B13", "E": "Inputs!B14", "F": "Inputs!B15", "G": "Inputs!B16"}
+    margin_links = dict(zip(cols, ["Inputs!B17", "Inputs!B18", "Inputs!B19", "Inputs!B20", "Inputs!B21"]))
+    labels = {4: "Revenue", 5: "Revenue growth", 6: "Net margin", 7: "Net income",
+              8: "Retained for reinvestment", 9: "Free cash flow to equity (FCFE)",
+              10: "Discount factor", 11: "PV of FCFE"}
+    for r, text in labels.items():
+        put(ws, f"A{r}", text, bold=r in (9, 11))
+    for i, col in enumerate(cols):
+        prev = cols[i - 1] if i else None
+        if prev:
+            put(ws, f"{col}4", f"={prev}4*(1+{col}5)", fmt=USD)
+            put(ws, f"{col}5", f"={growth_links[col]}", GREEN, PCT)
+        else:
+            put(ws, "C4", "=Inputs!B12", GREEN, USD)
+        put(ws, f"{col}6", f"={margin_links[col]}", GREEN, PCT)
+        put(ws, f"{col}7", f"={col}4*{col}6", fmt=USD)
+        put(ws, f"{col}8", f"={col}7*Inputs!$B$22", fmt=USD)
+        put(ws, f"{col}9", f"={col}7-{col}8", fmt=USD, bold=True)
+        put(ws, f"{col}10", f'=IFERROR(1/(1+Inputs!$B$28)^{col}3,"")', fmt='0.000')
+        put(ws, f"{col}11", f'=IFERROR({col}9*{col}10,"")', fmt=USD, bold=True)
+
+    summary = [
+        (13, "Sum of PV of FCFE (Years 1-5)", "=SUM(C11:G11)", USD),
+        (14, "Terminal value at Year 5", '=IFERROR(IF(Inputs!B28<=Inputs!B29,"",G9*(1+Inputs!B29)/(Inputs!B28-Inputs!B29)),"")', USD),
+        (15, "PV of terminal value", '=IFERROR(B14*G10,"")', USD),
+        (16, "Excess corporate cash", "=Inputs!B7", USD),
+        (17, "Equity value", '=IFERROR(B13+B15+B16,"")', USD),
+        (18, "Implied value per share ($)", '=IFERROR(B17/Inputs!B6,"")', USD2),
+        (19, "Current share price ($)", "=Inputs!B5", USD2),
+        (20, "Implied upside / (downside)", '=IFERROR(B18/B19-1,"")', PCT),
+        (21, "Terminal value as % of equity value", '=IFERROR(B15/B17,"")', PCT),
+    ]
+    for r, label, formula, fmt in summary:
+        put(ws, f"A{r}", label, bold=r in (17, 18))
+        put(ws, f"B{r}", formula, GREEN if formula.startswith("=Inputs") else BLACK, fmt, bold=r in (17, 18))
+
+    put(ws, "A23", "Value per share ($): cost of equity (rows) vs. terminal growth (columns)", bold=True)
+    put(ws, "B24", "Ke \\ g", bold=True)
+    steps = [-2, -1, 0, 1, 2]
+    for col, k in zip(cols, steps):
+        put(ws, f"{col}24", f"=Inputs!$B$29+({k})*Inputs!$B$33", GREEN, PCT, bold=True).fill = HEADER_FILL
+    for r, k in zip(range(25, 30), steps):
+        put(ws, f"B{r}", f"=Inputs!$B$28+({k})*Inputs!$B$32", GREEN, PCT, bold=True).fill = HEADER_FILL
+        for col in cols:
+            formula = (f'=IFERROR(IF($B{r}<=C$24,"",(SUMPRODUCT($C$9:$G$9/(1+$B{r})^$C$3:$G$3)'
+                       f'+$G$9*(1+{col}$24)/($B{r}-{col}$24)/(1+$B{r})^$G$3+$B$16)/Inputs!$B$6),"")')
+            formula = formula.replace('IF($B{0}<=C$24'.format(r), f'IF($B{r}<={col}$24')
+            put(ws, f"{col}{r}", formula, fmt=USD2)
+    ws["E27"].fill = YELLOW  # base case
+    ws["E27"].comment = Comment("Base case: should equal B18.", "model")
+    ws.freeze_panes = "B4"
+
+
+def build_comps(wb):
+    ws = wb.create_sheet("Comps")
+    widths = {"A": 12, "B": 30, "C": 14, "D": 16, "E": 16, "F": 16, "G": 13, "H": 10, "I": 10}
+    for col, w in widths.items():
+        ws.column_dimensions[col].width = w
+    put(ws, "A1", "Trading Comparables", bold=True).font = f(bold=True, size=13)
+    put(ws, "A2", "Price/Sales and P/E instead of EV multiples: customer cash on a broker's balance sheet "
+                   "distorts enterprise value. Fill one row per peer; source NTM estimates and note the date.", italic=True)
+    headers = ["Ticker", "Company", "Share price ($)", "Diluted shares (mm)", "Market cap ($mm)",
+               "NTM revenue ($mm)", "NTM EPS ($)", "P/S", "P/E"]
+    for i, h in enumerate(headers):
+        c = ws.cell(row=4, column=i + 1, value=h)
+        c.font = f(bold=True)
+        c.fill = HEADER_FILL
+        c.alignment = Alignment(wrap_text=True, horizontal="center")
+    for r in range(5, 13):
+        for col, fmt in zip("ABCDFG", [None, None, USD2, '#,##0.0', USD, USD2]):
+            c = ws[f"{col}{r}"]
+            c.font = f(BLUE)
+            c.fill = YELLOW
+            if fmt:
+                c.number_format = fmt
+        put(ws, f"E{r}", f'=IF(OR(C{r}="",D{r}=""),"",C{r}*D{r})', fmt=USD)
+        put(ws, f"H{r}", f'=IFERROR(E{r}/F{r},"")', fmt=MULT)
+        put(ws, f"I{r}", f'=IFERROR(IF(G{r}<=0,"",C{r}/G{r}),"")', fmt=MULT)
+
+    for r, label, fn in [(14, "25th percentile", "QUARTILE({},1)"), (15, "Median", "MEDIAN({})"),
+                         (16, "75th percentile", "QUARTILE({},3)")]:
+        put(ws, f"G{r}", label, bold=True)
+        for col in "HI":
+            put(ws, f"{col}{r}", f'=IFERROR({fn.format(f"{col}5:{col}12")},"")', fmt=MULT, bold=r == 15)
+
+    put(ws, "A18", "Robinhood (from DCF)", bold=True)
+    put(ws, "A19", "NTM revenue ($mm)")
+    put(ws, "C19", "=DCF!C4", GREEN, USD)
+    put(ws, "A20", "NTM EPS ($)")
+    put(ws, "C20", '=IFERROR(DCF!C7/Inputs!B6,"")', GREEN, USD2)
+
+    for i, h in enumerate(["Implied value per share ($)", "", "Low (25th)", "Median", "High (75th)"]):
+        c = ws.cell(row=22, column=i + 1, value=h or None)
+        c.font = f(bold=True)
+        c.fill = HEADER_FILL
+    put(ws, "A23", "P/S")
+    put(ws, "A24", "P/E")
+    for col, stat_row in zip("CDE", [14, 15, 16]):
+        put(ws, f"{col}23", f'=IFERROR(H{stat_row}*$C$19/Inputs!$B$6,"")', fmt=USD2)
+        put(ws, f"{col}24", f'=IFERROR(I{stat_row}*$C$20,"")', fmt=USD2)
+
+
+def build_summary(wb):
+    ws = wb.create_sheet("Summary")
+    ws.column_dimensions["A"].width = 40
+    ws.column_dimensions["B"].width = 16
+    ws.column_dimensions["C"].width = 16
+    put(ws, "A1", "Valuation Summary (Football Field)", bold=True).font = f(bold=True, size=13)
+    for i, h in enumerate(["Method", "Low ($/share)", "High ($/share)"]):
+        c = ws.cell(row=3, column=i + 1, value=h)
+        c.font = f(bold=True)
+        c.fill = HEADER_FILL
+    rows = [
+        (4, "DCF (sensitivity grid range)", '=IF(COUNT(DCF!C25:G29)=0,"",MIN(DCF!C25:G29))',
+         '=IF(COUNT(DCF!C25:G29)=0,"",MAX(DCF!C25:G29))'),
+        (5, "Trading comps: P/S (25th-75th pct)", "=Comps!C23", "=Comps!E23"),
+        (6, "Trading comps: P/E (25th-75th pct)", "=Comps!C24", "=Comps!E24"),
+        (7, "52-week trading range", "=Inputs!B8", "=Inputs!B9"),
+    ]
+    for r, label, lo, hi in rows:
+        put(ws, f"A{r}", label)
+        put(ws, f"B{r}", lo, GREEN, USD2)
+        put(ws, f"C{r}", hi, GREEN, USD2)
+    put(ws, "A9", "DCF base case ($/share)", bold=True)
+    put(ws, "B9", "=DCF!B18", GREEN, USD2, bold=True)
+    put(ws, "A10", "Current share price ($)", bold=True)
+    put(ws, "B10", "=Inputs!B5", GREEN, USD2, bold=True)
+    put(ws, "A12", "To chart: select A3:C7 and insert a stacked bar chart; set the first series' fill to none.",
+        italic=True)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--forecast", type=Path, help="scenario_summary.csv from robinhood-revenue-model")
+    args = p.parse_args()
+
+    year1, note = None, "From robinhood-revenue-model (next-4-quarter median, rates flat), or your own estimate"
+    if args.forecast:
+        s = pd.read_csv(args.forecast).set_index("scenario")
+        year1 = float(s.loc["Rates flat", "next_4q_median_m"])
+        note = f"Source: robinhood-revenue-model scenario_summary.csv, rates-flat median, pulled {date.today()}"
+
+    wb = Workbook()
+    build_inputs(wb, year1, note)
+    build_dcf(wb)
+    build_comps(wb)
+    build_summary(wb)
+    wb.save(OUT)
+    print(f"Wrote {OUT}" + (f" (Year 1 revenue prefilled: ${year1:,.0f}M)" if year1 else ""))
+
+
+if __name__ == "__main__":
+    main()
