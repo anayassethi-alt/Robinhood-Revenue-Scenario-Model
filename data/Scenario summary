@@ -1,0 +1,4 @@
+scenario,next_4q_p10_m,next_4q_median_m,next_4q_p90_m,2026Q4_median_m,2027Q1_median_m,2027Q2_median_m,2027Q3_median_m
+Rates flat,5479.0,6267.0,7339.0,1495.0,1544.0,1577.0,1647.0
+Easing (-25bp/qtr),5021.0,5734.0,6696.0,1448.0,1436.0,1422.0,1432.0
+Tightening (+25bp/qtr),5937.0,6800.0,7982.0,1543.0,1649.0,1733.0,1867.0
